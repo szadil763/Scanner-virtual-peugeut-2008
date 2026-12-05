@@ -167,7 +167,12 @@ data class PairedList(
  */
 class MonitorEngine private constructor(private val app: Application) {
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    // Rede de segurança: erro de Bluetooth ou rede numa tarefa do motor não fecha mais o app (0.1.175 fechava
+    // com "Broken pipe" ao ler as falhas quando a conexão caiu). O erro fica no log; a tarefa simplesmente para.
+    private val scope = CoroutineScope(
+        SupervisorJob() + Dispatchers.Main.immediate +
+            kotlinx.coroutines.CoroutineExceptionHandler { _, e -> android.util.Log.w("MonitorEngine", "tarefa falhou", e) }
+    )
 
     private val store = Store(app)
     // Trajeto real: soma todas as viagens e fica gravado até "Zerar trajeto". A simulação usa outro,
@@ -507,11 +512,19 @@ class MonitorEngine private constructor(private val app: Application) {
         val src = source ?: return
         tripDtcsRead = true
         scope.launch {
-            val stored = src.readDtcs()
-            val pending = src.readPendingDtcs()
-            recorder.setDtcs(stored, pending)
-            dtcs = stored; pendingDtcs = pending
-            publish()
+            // A conexão pode cair no meio da leitura (Bluetooth "Broken pipe" ao desligar o carro): sem o try, o
+            // erro fechava o app (0.1.175). Sem leitura, deixa para a próxima conexão.
+            try {
+                val stored = src.readDtcs()
+                val pending = src.readPendingDtcs()
+                recorder.setDtcs(stored, pending)
+                dtcs = stored; pendingDtcs = pending
+                publish()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                tripDtcsRead = false
+            }
         }
     }
 
@@ -532,9 +545,15 @@ class MonitorEngine private constructor(private val app: Application) {
     fun readDtcs() {
         val src = source ?: return
         scope.launch {
-            dtcs = src.readDtcs()
-            pendingDtcs = src.readPendingDtcs()
-            publish()
+            try {
+                dtcs = src.readDtcs()
+                pendingDtcs = src.readPendingDtcs()
+                publish()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Conexão caiu no meio: as falhas ficam como estavam; o botão pode ser tocado de novo.
+            }
         }
     }
 
