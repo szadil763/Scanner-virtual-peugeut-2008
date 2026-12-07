@@ -19,4 +19,10 @@ interface ObdSource {
 
     /** Falhas pendentes (modo 07). Somente leitura. */
     suspend fun readPendingDtcs(): List<String> = emptyList()
+
+    /** Encerra a espera de agora e tenta conectar já (tela ligou, adaptador apareceu), sem derrubar nada. */
+    fun wake() {}
+
+    /** Solta o adaptador já (antes de outra fonte tentar conectar nele: ele aceita uma conexão por vez). */
+    fun shutdown() {}
 }

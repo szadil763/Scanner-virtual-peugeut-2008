@@ -280,6 +280,10 @@ class MonitorEngine private constructor(private val app: Application) {
     fun wakeUp() {
         if (store.useSimulated) return
         if (conn.state == ConnState.CONNECTED || conn.state == ConnState.CONNECTING) return
+        // A leitura ainda está rodando (esperando a próxima tentativa, ou em erro "tentando de novo"): só corta a
+        // espera. Reiniciar aqui criava uma segunda conexão disputando o adaptador com a primeira (conexão oscilando).
+        val src = source
+        if (src != null && sourceJob?.isActive == true) { src.wake(); return }
         start()
     }
 
@@ -287,6 +291,7 @@ class MonitorEngine private constructor(private val app: Application) {
     fun start() {
         closeTrip()
         sourceJob?.cancel(); infoJob?.cancel()
+        source?.shutdown() // solta o adaptador já: a fonte nova não pode disputar com a velha
         simTrip.reset(); history.clear(); speedHistory.clear(); lastTimeMs = 0L; lastDistCounter = null
         lastSample = null; lastKmPerL = null; lastLph = null; lastMethod = null; dtcs = null; pendingDtcs = null
 

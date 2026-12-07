@@ -23,7 +23,9 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.onCompletion
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.IOException
 import java.util.UUID
 
@@ -80,14 +82,34 @@ class BluetoothObdSource(
         }
     }
 
+    // wake(): corta a espera entre tentativas. Antes, a tela ligar, o celular ser desbloqueado ou o adaptador
+    // "aparecer" com a conexão em erro reiniciava a fonte inteira (MonitorEngine.start), e a fonte velha ainda
+    // segurava o adaptador enquanto a nova tentava: as duas se derrubavam e a conexão ficava oscilando.
+    private val wakeSignal = Channel<Unit>(Channel.CONFLATED)
+    @Volatile private var shutDown = false
+
+    override fun wake() { wakeSignal.trySend(Unit) }
+
+    override fun shutdown() {
+        shutDown = true
+        close()
+    }
+
+    /** Espera [ms], ou menos se alguém chamar [wake]. */
+    private suspend fun pause(ms: Long) {
+        withTimeoutOrNull(ms) { wakeSignal.receive() }
+    }
+
     override fun samples(): Flow<Sample> = flow {
         // Esperas que vão espaçando (domain/ReconnectRules): não insistir a noite toda no adaptador.
         var failures = 0
         var offTimes = 0
         var muteTimes = 0
-        while (currentCoroutineContext().isActive) {
+        while (currentCoroutineContext().isActive && !shutDown) {
             _info.value = ConnectionInfo(ConnState.CONNECTING, "Procurando o adaptador...")
+            wakeSignal.tryReceive() // um wake de antes desta tentativa não vale para a próxima espera
             val c = connect()
+            if (c != null && (shutDown || !currentCoroutineContext().isActive)) { close(); break }
             if (c == null) { // connect() já deixou a mensagem de erro em _info
                 if (!relaxed) {
                     // O filtro do multimídia pode ter escondido o adaptador certo: tenta de novo com todos.
@@ -99,18 +121,19 @@ class BluetoothObdSource(
                 if (sweep.anyOff(System.currentTimeMillis())) {
                     // Todos os adaptadores vistos estão com o carro desligado: espera (poupa a bateria dos carros).
                     _info.value = ConnectionInfo(ConnState.IDLE, "Carro desligado: leitura pausada. Volta sozinha quando ligar.")
-                    delay(ReconnectRules.afterEngineOff(offTimes++))
+                    pause(ReconnectRules.afterEngineOff(offTimes++))
                     sweep.clear()
                     relaxed = false
                     continue
                 }
                 relaxed = false
-                delay(ReconnectRules.afterFailure(failures++))
+                pause(ReconnectRules.afterFailure(failures++))
                 continue
             }
             failures = 0
 
             var engineOff = false
+            var connectedAt = 0L
             try {
                 logging = true
                 seen.clear()
@@ -137,6 +160,7 @@ class BluetoothObdSource(
                     if (vin != null) log("0902 (Chassi/VIN) -> $vin")
                     logging = false
                     _info.value = ConnectionInfo(ConnState.CONNECTED, "Conectado", protocol, supported, vin, connectedLabel)
+                    connectedAt = System.currentTimeMillis()
                     // Achou o carro com o motor ligado: a próxima rodada recomeça respeitando o multimídia.
                     sweep.quickSwitches = 0
                     relaxed = false
@@ -172,8 +196,13 @@ class BluetoothObdSource(
                         }
                     }
                 }
-            } catch (e: IOException) {
-                log("ERRO: ${e.message}")
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // Qualquer erro (não só IOException) volta a tentar: antes, um erro de outro tipo encerrava a leitura
+                // e ela só voltava ao abrir o app de novo.
+                val tempo = if (connectedAt > 0) " depois de ${(System.currentTimeMillis() - connectedAt) / 1000} s conectado" else ""
+                log("ERRO$tempo: ${e.message ?: e.javaClass.simpleName}")
                 // Adaptador travado: mantém o aviso de tirar e pôr na tomada.
                 if (muteTimes < 2) {
                     _info.value = ConnectionInfo(ConnState.ERROR, "Conexão perdida: ${e.message ?: "sem resposta"}. Tentando de novo...")
@@ -193,14 +222,14 @@ class BluetoothObdSource(
                     delay(1_500)
                 } else {
                     _info.value = ConnectionInfo(ConnState.IDLE, "Carro desligado: leitura pausada. Volta sozinha quando ligar.")
-                    delay(ReconnectRules.afterEngineOff(offTimes++))
+                    pause(ReconnectRules.afterEngineOff(offTimes++))
                     sweep.clear()
                     relaxed = false
                 }
             } else if (_info.value.state == ConnState.ERROR && muteTimes >= 2) {
-                delay(ReconnectRules.afterFailure(muteTimes))
+                pause(ReconnectRules.afterFailure(muteTimes))
             } else {
-                delay(RETRY_MS)
+                pause(RETRY_MS)
             }
         }
     }
