@@ -120,7 +120,11 @@ class PainelServerActivity : Activity() {
                 if (leituraLocal()) {
                     try {
                         val motor = br.com.monitor2008.ui.MonitorEngine.get(application)
-                        if (voltas++ % 10 == 0) Store(application).fixedCarId?.let { motor.carFromPainel(it) }
+                        if (voltas++ % 10 == 0) {
+                            Store(application).fixedCarId?.let { motor.carFromPainel(it) }
+                            // Abastecimento ou manutenção feitos aqui: carimba, para o celular buscar e levar à nuvem.
+                            Nuvem.carimbar(application, Store(application))
+                        }
                         latestJson = PainelLink.toJson(application, motor.ui.value).toString()
                         latestAtMs = System.currentTimeMillis()
                         val cmds = drainValidCommands()
@@ -180,6 +184,36 @@ class PainelServerActivity : Activity() {
     }
 
     private var uiHandler: Handler? = null
+
+    /**
+     * Dados do carro mandados pelo celular (que tem internet e o histórico). Aplica na linha principal, junto com o
+     * motor, para o trajeto que ele grava não sobrescrever o que chegou.
+     */
+    private fun receberDoCelular(o: JSONObject) {
+        runOnUiThread {
+            try {
+                val st = Store(application)
+                if (o.optString("carro") != st.carKey) return@runOnUiThread
+                var mudou = false
+                val tudo = o.optJSONObject("tudo")
+                val tudoMs = o.optLong("tudoMs", 0L)
+                if (tudo != null && (!st.recebeuDoCelular("dados") || tudoMs > st.dadosMs)) {
+                    st.adotarTudo(tudo, maxOf(tudoMs, 1L))
+                    o.optString("saude", "").takeIf { it.isNotBlank() }?.let { HealthStore(application, st.carKey).substituirRaw(it) }
+                    Nuvem.memorizarImpressao(application, st)
+                    st.marcarDoCelular("dados")
+                    mudou = true
+                }
+                val vivo = o.optJSONObject("vivo")
+                if (vivo != null && (!st.recebeuDoCelular("vivo") || vivo.optLong("t") > st.vivoMs)) {
+                    st.aplicarVivo(vivo)
+                    st.marcarDoCelular("vivo")
+                    mudou = true
+                }
+                if (mudou) br.com.monitor2008.ui.MonitorEngine.get(application).reloadLive()
+            } catch (_: Exception) { }
+        }
+    }
 
     /** Este multimídia lê o adaptador do carro (em vez do celular). */
     private fun leituraLocal(): Boolean = Features.mediaControl && Store(application).backgroundReading
@@ -247,7 +281,7 @@ class PainelServerActivity : Activity() {
                     send(out, 400, "text/plain; charset=utf-8", "Requisição inválida".toByteArray(Charsets.UTF_8))
                     return
                 }
-                val len = when (val cl = PainelHttpRules.parseContentLength(req.headers, MAX_BODY)) {
+                val len = when (val cl = PainelHttpRules.parseContentLength(req.headers, if (req.path == "/sync") MAX_SYNC_BODY else MAX_BODY)) {
                     is ContentLength.Valid -> cl.size
                     ContentLength.TooLarge -> {
                         send(out, 413, "text/plain; charset=utf-8", "Corpo muito grande".toByteArray(Charsets.UTF_8))
@@ -274,8 +308,16 @@ class PainelServerActivity : Activity() {
                         }
                         if (leituraLocal()) {
                             // Quem lê é este multimídia: o celular recebe o aviso e solta o adaptador.
+                            val st = Store(application)
+                            // Carimbos dos dados daqui: o celular compara e manda o que falta (ou busca o que mudou aqui).
+                            // Antes de receber do celular pela primeira vez, o daqui não vale (0): começou zerado.
                             val json = JSONObject().put("comandos", JSONArray()).put("leitor", "multimidia")
-                                .put("carro", Store(application).fixedCarId ?: JSONObject.NULL).toString()
+                                .put("carro", st.fixedCarId ?: JSONObject.NULL)
+                                .put("carroDados", st.carKey)
+                                .put("dadosMs", if (st.recebeuDoCelular("dados")) st.dadosMs else 0L)
+                                .put("vivoMs", if (st.recebeuDoCelular("vivo")) st.vivoMs else 0L)
+                                .put("agoraMs", System.currentTimeMillis())
+                                .toString()
                             send(out, 200, "application/json; charset=utf-8", json.toByteArray(Charsets.UTF_8))
                             return
                         }
@@ -301,6 +343,30 @@ class PainelServerActivity : Activity() {
                         // O carro deste multimídia vai junto: o celular adota e aprende o chassi e o adaptador.
                         val json = JSONObject().put("comandos", cmds).put("carro", Store(application).fixedCarId ?: JSONObject.NULL).toString()
                         send(out, 200, "application/json; charset=utf-8", json.toByteArray(Charsets.UTF_8))
+                    }
+                    // Troca de dados com o celular quando este multimídia lê o carro (ver PainelLink.sincronizarComPainel).
+                    method == "POST" && path == "/sync" -> {
+                        if (!PainelHttpRules.isJsonContentType(req.headers["content-type"])) {
+                            send(out, 415, "text/plain; charset=utf-8", "Content-Type inválido".toByteArray(Charsets.UTF_8))
+                            return
+                        }
+                        val o = try { JSONObject(String(body, Charsets.UTF_8)) } catch (_: Exception) { null }
+                        if (o == null || !leituraLocal()) {
+                            send(out, 400, "text/plain; charset=utf-8", ByteArray(0))
+                            return
+                        }
+                        receberDoCelular(o)
+                        send(out, 200, "application/json; charset=utf-8", "{}".toByteArray(Charsets.UTF_8))
+                    }
+                    method == "GET" && path == "/sync" -> {
+                        val st = Store(application)
+                        val j = JSONObject().put("carro", st.carKey)
+                            .put("vivo", JSONObject(st.vivoJson()))
+                        if (req.query.contains("dados=1")) {
+                            j.put("tudoMs", st.dadosMs).put("tudo", st.exportarCarro())
+                                .put("saude", HealthStore(application, st.carKey).rawJson())
+                        }
+                        send(out, 200, "application/json; charset=utf-8", j.toString().toByteArray(Charsets.UTF_8))
                     }
                     method == "POST" && path == "/capa" -> {
                         if (!PainelHttpRules.isImageContentType(req.headers["content-type"])) {
@@ -751,6 +817,8 @@ class PainelServerActivity : Activity() {
         private const val MAX_CLIENT_THREADS = 12
         private const val MAX_HEAD = 16_384
         private const val MAX_BODY = 300_000
+        /** Dados do carro vindos do celular (abastecimentos, histórico do tanque, viagens da Saúde). */
+        private const val MAX_SYNC_BODY = 3_000_000
         private const val MAX_PENDING = 5
 
         /** Botões do painel que o celular executa (ver PainelLink.execute). */

@@ -208,6 +208,12 @@ object Nuvem {
     private fun impressao(ctx: Context, store: Store): Int =
         store.hashDados(HealthStore(ctx, store.carKey).rawJson())
 
+    /** Multimídia lendo o carro (sem conta Google): carimba as mudanças, para o celular saber que deve buscá-las. */
+    fun carimbar(ctx: Context, store: Store) = detectarMudanca(ctx, store)
+
+    /** Depois de adotar os dados vindos de outro aparelho: a impressão passa a ser a deles (não é mudança daqui). */
+    fun memorizarImpressao(ctx: Context, store: Store) { store.dadosHash = impressao(ctx, store) }
+
     /** Se o conteúdo dos dados do carro mudou desde a última conferência, carimba a hora (vai para a nuvem). */
     private fun detectarMudanca(ctx: Context, store: Store) {
         val h = impressao(ctx, store)

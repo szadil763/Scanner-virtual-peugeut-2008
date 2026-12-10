@@ -147,6 +147,14 @@ class Store(context: Context) {
         dadosMs = ms
     }
 
+    /**
+     * Multimídia que lê o carro: já recebeu do celular os dados do carro ("dados") e o estado do trajeto ("vivo")?
+     * Antes disso, o que o multimídia tem é zerado ou velho e não pode valer mais que o do celular, mesmo sendo mais
+     * recente (ele começa a somar o trajeto assim que conecta).
+     */
+    fun recebeuDoCelular(parte: String): Boolean = app.getBoolean("doCelular_${parte}_$carKey", false)
+    fun marcarDoCelular(parte: String) { app.edit().putBoolean("doCelular_${parte}_$carKey", true).apply() }
+
     /** O carro já tem dados neste aparelho? (senão, pode trazer da nuvem sem perder nada) */
     fun carroTemDados(): Boolean = p.contains("odometerKm") || p.contains("trip") || p.contains("refuels")
 

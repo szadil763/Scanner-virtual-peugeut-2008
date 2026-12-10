@@ -681,7 +681,10 @@ object PainelLink {
                 // O multimídia diz qual é o carro dele (escolha fixa): o celular adota e aprende o chassi e o adaptador.
                 resposta.optString("carro", "").takeIf { it.isNotBlank() }?.let { id -> main.post { MonitorEngine.get(app).carFromPainel(id) } }
                 // O multimídia lê o adaptador (Ajustes do painel > Quem lê o adaptador): este celular solta o adaptador.
-                if (resposta.optString("leitor") == "multimidia") main.post { MonitorEngine.get(app).painelReads() }
+                if (resposta.optString("leitor") == "multimidia") {
+                    main.post { MonitorEngine.get(app).painelReads() }
+                    try { sincronizarComPainel(app, target, resposta) } catch (_: Exception) { }
+                }
                 val arr = resposta.optJSONArray("comandos")
                 if (arr != null) {
                     for (i in 0 until arr.length()) {
@@ -901,6 +904,85 @@ object PainelLink {
             am.dispatchMediaKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN, code))
             am.dispatchMediaKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_UP, code))
         } catch (_: Exception) { }
+    }
+
+    @Volatile private var ultimaSyncPainelMs = 0L
+    /** Resultado da última troca de dados com o multimídia (Diagnóstico). */
+    @Volatile var syncPainel = ""
+
+    /**
+     * Multimídia lendo o carro: o celular é a ponte dos dados. Pelo Wi-Fi do carro (o multimídia pode estar sem
+     * internet, como com o Android Auto sem fio), manda ao multimídia os abastecimentos, a manutenção, o tanque e o
+     * trajeto que ele ainda não tem, e traz de volta o que o multimídia mudou (trajeto, tanque, abastecimento feito
+     * no painel); daí a sincronização do celular leva para a nuvem. Vale o mais novo; os relógios dos dois aparelhos
+     * são acertados pela hora que o multimídia manda ("agoraMs").
+     */
+    private fun sincronizarComPainel(app: Application, target: String, r: JSONObject) {
+        val agora = System.currentTimeMillis()
+        if (agora - ultimaSyncPainelMs < 10_000L) return
+        ultimaSyncPainelMs = agora
+        val st = Store(app)
+        if (r.optString("carroDados") != st.carKey) {
+            syncPainel = "${hora()} carro diferente (multimídia: ${r.optString("carroDados")}, celular: ${st.carKey}): nada trocado."
+            return
+        }
+        val offset = r.optLong("agoraMs", agora) - agora // relógio do multimídia - relógio daqui
+        val dadosLa = r.optLong("dadosMs", 0L)
+        val vivoLa = r.optLong("vivoMs", 0L)
+        val dadosLaAqui = if (dadosLa > 0) dadosLa - offset else 0L
+        val vivoLaAqui = if (vivoLa > 0) vivoLa - offset else 0L
+        val margem = 5_000L
+        val temDados = st.carroTemDados()
+        val enviar = JSONObject().put("carro", st.carKey)
+        var envia = false
+        if (temDados && (dadosLa == 0L || st.dadosMs > dadosLaAqui + margem)) {
+            enviar.put("tudoMs", if (st.dadosMs > 0) st.dadosMs + offset else 1L)
+            enviar.put("tudo", st.exportarCarro())
+            enviar.put("saude", HealthStore(app, st.carKey).rawJson())
+            envia = true
+        }
+        if (temDados && (vivoLa == 0L || st.vivoMs > vivoLaAqui + margem)) {
+            enviar.put("vivo", JSONObject(st.vivoJson()).put("t", if (st.vivoMs > 0) st.vivoMs + offset else 1L))
+            envia = true
+        }
+        val partes = mutableListOf<String>()
+        if (envia) {
+            val c = abrir("http://$target/sync", discoveredNet)
+            val body = enviar.toString().toByteArray(Charsets.UTF_8)
+            c.requestMethod = "POST"; c.connectTimeout = 3000; c.readTimeout = 5000; c.doOutput = true
+            c.setFixedLengthStreamingMode(body.size)
+            c.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            c.outputStream.use { it.write(body) }
+            val code = c.responseCode
+            val ok = code == 200
+            c.disconnect()
+            partes += (if (enviar.has("tudo")) "dados" else "") + (if (enviar.has("vivo")) " trajeto/tanque" else "") +
+                (if (ok) " enviados ao multimídia" else " NÃO enviados ($code)")
+        }
+        val puxarDados = dadosLa > 0 && dadosLaAqui > st.dadosMs + margem && !enviar.has("tudo")
+        val puxarVivo = vivoLa > 0 && vivoLaAqui > st.vivoMs + margem && !enviar.has("vivo")
+        if (puxarDados || puxarVivo) {
+            val c = abrir("http://$target/sync?dados=${if (puxarDados) 1 else 0}", discoveredNet)
+            c.connectTimeout = 3000; c.readTimeout = 5000
+            val j = JSONObject(c.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() })
+            c.disconnect()
+            if (j.optString("carro") != st.carKey) return
+            main.post {
+                // Na linha principal: o motor também grava o trajeto; assim não há gravação no meio da troca.
+                var dadosNovos = false
+                if (puxarDados) j.optJSONObject("tudo")?.let { tudo ->
+                    st.adotarTudo(tudo, j.optLong("tudoMs") - offset)
+                    j.optString("saude", "").takeIf { it.isNotBlank() }?.let { HealthStore(app, st.carKey).substituirRaw(it) }
+                    Nuvem.memorizarImpressao(app, st)
+                    dadosNovos = true
+                }
+                if (puxarVivo) j.optJSONObject("vivo")?.let { v -> st.aplicarVivo(v.put("t", v.getLong("t") - offset)) }
+                MonitorEngine.get(app).reloadLive()
+                if (dadosNovos) Nuvem.mudou(app, st) // leva para a nuvem o que foi feito no painel
+            }
+            partes += (if (puxarDados) "dados" else "") + (if (puxarVivo) " trajeto/tanque" else "") + " trazidos do multimídia"
+        }
+        syncPainel = "${hora()} " + (partes.joinToString("; ").trim().ifBlank { "celular e multimídia em dia" })
     }
 
     /** Botão do painel executado no próprio multimídia, quando é ele que lê o carro (sem celular no meio). */

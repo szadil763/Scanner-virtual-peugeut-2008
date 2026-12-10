@@ -1418,6 +1418,9 @@ private fun DiagnosticoScreen(ui: UiState, vm: MonitorEngine) {
         c.adapter?.let { Text("Adaptador conectado: $it", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 16.sp) }
         if (!br.com.monitor2008.data.Features.mediaControl) {
             Text("Painel do multimídia: ${br.com.monitor2008.data.PainelLink.diag}", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 15.sp)
+            br.com.monitor2008.data.PainelLink.syncPainel.takeIf { it.isNotBlank() }?.let {
+                Text("Dados com o multimídia: $it", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 15.sp)
+            }
         }
         Text("Carro: ${ui.vehicle?.fullName ?: "?"}", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 16.sp)
         if (ui.vehicleNotice.isNotBlank()) Text(ui.vehicleNotice, color = Warn, fontSize = 15.sp)
