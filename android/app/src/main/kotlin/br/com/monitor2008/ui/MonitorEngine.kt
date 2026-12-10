@@ -237,6 +237,9 @@ class MonitorEngine private constructor(private val app: Application) {
     // depois, ainda eram nulos e o app fechava ao abrir (0.1.64).
     private val driveTracker = DriveModeTracker()
     private val alertSpoken = mutableMapOf<String, Long>()
+    /** Última vez que o painel do multimídia disse "eu leio o adaptador" (só no celular). */
+    @Volatile private var painelReaderAtMs = 0L
+
     private val _ui = MutableStateFlow(snapshot())
     val ui: StateFlow<UiState> = _ui.asStateFlow()
 
@@ -248,6 +251,20 @@ class MonitorEngine private constructor(private val app: Application) {
         start()
         SessionResume.startHeartbeat(app, scope)
         // Relógio da sincronização: também no celular que não está lendo o carro (ele só busca o estado do outro).
+        // Celular com o multimídia lendo: sem leituras, nada chama publish(); continua avisando o painel e, se ele
+        // deixar de ler (outro carro, painel fechado), volta a ler o adaptador.
+        scope.launch {
+            while (isActive) {
+                delay(10_000L)
+                if (br.com.monitor2008.data.Features.mediaControl || store.useSimulated || painelReaderAtMs == 0L) continue
+                if (multimidiaLendo()) {
+                    PainelLink.maybeSend(app, store.painelAddress, _ui.value)
+                } else {
+                    painelReaderAtMs = 0L
+                    if (conn.message == MULTIMIDIA_LE) start()
+                }
+            }
+        }
         scope.launch {
             while (isActive) {
                 delay(30_000L)
@@ -287,6 +304,18 @@ class MonitorEngine private constructor(private val app: Application) {
         start()
     }
 
+    private fun multimidiaLendo() = painelReaderAtMs > 0 && System.currentTimeMillis() - painelReaderAtMs < PAINEL_READER_MS
+
+    /**
+     * Celular: o painel respondeu que o multimídia lê o adaptador. Solta o adaptador (ele aceita uma conexão por vez)
+     * e fica só mandando o pedido ao painel; se o painel parar de dizer isso por 2 min, volta a ler.
+     */
+    fun painelReads() {
+        if (br.com.monitor2008.data.Features.mediaControl) return
+        painelReaderAtMs = System.currentTimeMillis()
+        if (source != null) start()
+    }
+
     /** (Re)inicia a leitura com a fonte escolhida nos Ajustes. */
     fun start() {
         closeTrip()
@@ -295,6 +324,13 @@ class MonitorEngine private constructor(private val app: Application) {
         simTrip.reset(); history.clear(); speedHistory.clear(); lastTimeMs = 0L; lastDistCounter = null
         lastSample = null; lastKmPerL = null; lastLph = null; lastMethod = null; dtcs = null; pendingDtcs = null
 
+        // Celular: o multimídia do carro está lendo o adaptador (escolha no painel). Não disputa a conexão com ele.
+        if (!br.com.monitor2008.data.Features.mediaControl && !store.useSimulated && multimidiaLendo()) {
+            source = null
+            conn = ConnectionInfo(ConnState.IDLE, MULTIMIDIA_LE)
+            publish()
+            return
+        }
         // Multimídia que só mostra o painel: não conecta no adaptador. Com o celular lendo o carro, os dois disputavam o
         // adaptador (uma conexão por vez) e o celular falhava ("read failed"). Liga em Ajustes > Ao ligar o carro.
         if (br.com.monitor2008.data.Features.mediaControl && !store.useSimulated && !store.backgroundReading) {
@@ -1126,6 +1162,10 @@ class MonitorEngine private constructor(private val app: Application) {
     companion object {
         /** Por quanto tempo vale o último carro que o multimídia disse (ver lastPainelCar). */
         private const val PAINEL_KEEP_MS = 10 * 60_000L
+        /** O celular volta a ler o adaptador se o multimídia ficar esse tempo sem dizer que está lendo. */
+        private const val PAINEL_READER_MS = 2 * 60_000L
+        const val MULTIMIDIA_LE = "O multimídia do carro está lendo o adaptador: os números aparecem na tela do carro. " +
+            "Para o celular voltar a ler, no painel do multimídia: Ajustes > Quem lê o adaptador > O celular."
         /** Tempo depois de conectar (ou trocar de carro) antes de conferir o contador de km da central. */
         private const val SETTLE_MS = 8_000L
         /** Motor parado por mais que isso = fim da viagem. */

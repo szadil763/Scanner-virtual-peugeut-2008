@@ -112,6 +112,24 @@ class PainelServerActivity : Activity() {
                 relogio.postDelayed(this, 2_000L)
             }
         })
+        // Este multimídia lê o adaptador (Ajustes > Quem lê o adaptador): os números vêm do motor daqui, sem
+        // celular nem Wi-Fi, e os botões que iriam para o celular são executados aqui mesmo.
+        relogio.post(object : Runnable {
+            private var voltas = 0
+            override fun run() {
+                if (leituraLocal()) {
+                    try {
+                        val motor = br.com.monitor2008.ui.MonitorEngine.get(application)
+                        if (voltas++ % 10 == 0) Store(application).fixedCarId?.let { motor.carFromPainel(it) }
+                        latestJson = PainelLink.toJson(application, motor.ui.value).toString()
+                        latestAtMs = System.currentTimeMillis()
+                        val cmds = drainValidCommands()
+                        for (i in 0 until cmds.length()) cmds.optJSONObject(i)?.let { PainelLink.executarComando(application, it) }
+                    } catch (_: Exception) { }
+                }
+                relogio.postDelayed(this, 1_000L)
+            }
+        })
         setContentView(LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             addView(info, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
@@ -162,6 +180,9 @@ class PainelServerActivity : Activity() {
     }
 
     private var uiHandler: Handler? = null
+
+    /** Este multimídia lê o adaptador do carro (em vez do celular). */
+    private fun leituraLocal(): Boolean = Features.mediaControl && Store(application).backgroundReading
 
     override fun onDestroy() {
         uiHandler?.removeCallbacksAndMessages(null)
@@ -251,6 +272,13 @@ class PainelServerActivity : Activity() {
                             send(out, 415, "text/plain; charset=utf-8", "Content-Type inválido".toByteArray(Charsets.UTF_8))
                             return
                         }
+                        if (leituraLocal()) {
+                            // Quem lê é este multimídia: o celular recebe o aviso e solta o adaptador.
+                            val json = JSONObject().put("comandos", JSONArray()).put("leitor", "multimidia")
+                                .put("carro", Store(application).fixedCarId ?: JSONObject.NULL).toString()
+                            send(out, 200, "application/json; charset=utf-8", json.toByteArray(Charsets.UTF_8))
+                            return
+                        }
                         if (esteAparelho(sock.inetAddress) || !fonteAceita(sock.inetAddress, body)) {
                             send(out, 200, "application/json; charset=utf-8", "{\"comandos\":[]}".toByteArray(Charsets.UTF_8))
                             return
@@ -296,7 +324,7 @@ class PainelServerActivity : Activity() {
                     }
                     method == "GET" && path == "/estado" -> {
                         val age = if (latestAtMs == 0L) -1 else System.currentTimeMillis() - latestAtMs
-                        val json = "{\"idadeMs\":$age,\"dados\":${latestJson ?: "null"},\"vozMultimidia\":${JSONObject.quote(ttsStatus)},\"postoLocal\":${postoLocal?.toString() ?: "null"},\"carroFixo\":${JSONObject.quote(Store(application).fixedCarId ?: "")},\"outraFonte\":${JSONObject.quote(outraFonte?.takeIf { System.currentTimeMillis() - outraFonteMs < 15_000L } ?: "")},\"carrosLista\":${carrosLista()}}"
+                        val json = "{\"idadeMs\":$age,\"dados\":${latestJson ?: "null"},\"vozMultimidia\":${JSONObject.quote(ttsStatus)},\"postoLocal\":${postoLocal?.toString() ?: "null"},\"leitor\":\"${if (leituraLocal()) "multimidia" else "celular"}\",\"carroFixo\":${JSONObject.quote(Store(application).fixedCarId ?: "")},\"outraFonte\":${JSONObject.quote(outraFonte?.takeIf { System.currentTimeMillis() - outraFonteMs < 15_000L } ?: "")},\"carrosLista\":${carrosLista()}}"
                         send(out, 200, "application/json; charset=utf-8", json.toByteArray(Charsets.UTF_8))
                     }
                     method == "GET" && path == "/midia" ->
@@ -442,6 +470,17 @@ class PainelServerActivity : Activity() {
             "ajuste.continuar" -> st.resumeMedia = o.optBoolean("valor", true)
             "ajuste.continuarMapa" -> st.resumeMap = o.optBoolean("valor", true)
             "ajuste.abrirSozinho" -> st.autoOpen = o.optBoolean("valor", true)
+            "ajuste.leitor" -> if (valor == "multimidia" || valor == "celular") {
+                val local = valor == "multimidia"
+                if (st.backgroundReading != local) {
+                    st.backgroundReading = local
+                    val motor = br.com.monitor2008.ui.MonitorEngine.get(application)
+                    st.fixedCarId?.let { motor.carFromPainel(it) }
+                    ReadingService.update(application, enabled = local) // segue lendo com o mapa ou o Android Auto na frente
+                    motor.start() // liga (ou solta) o adaptador já
+                    if (!local) { latestJson = null; latestAtMs = 0L }
+                }
+            }
             "ajuste.lugarRemover" -> st.savePlaces(st.places().filter { it.first != valor })
             "sistema.notificacoes" -> SystemSettings.notificationAccess(this)
             "sistema.sobrepor" -> SystemSettings.overlay(this)
@@ -532,6 +571,7 @@ class PainelServerActivity : Activity() {
             put("continuarMapa", st.resumeMap)
             // Abrir o painel sozinho quando o multimídia liga (BootReceiver); precisa de "sobrepor a outros apps".
             put("abrirSozinho", st.autoOpen)
+            put("leitor", if (st.backgroundReading) "multimidia" else "celular")
             put("podeSobrepor", android.provider.Settings.canDrawOverlays(application))
             put("flutuante", JSONObject().apply {
                 put("modo", st.floatMode)
@@ -724,7 +764,7 @@ class PainelServerActivity : Activity() {
         private val AJUSTES_LOCAIS = setOf(
             "ajuste.mapa", "ajuste.mapaAA", "ajuste.musica", "ajuste.voz", "ajuste.vozOuvir", "ajuste.velocidade", "ajuste.tom",
             "ajuste.continuar", "ajuste.lugarRemover", "atualizacao.verificar", "atualizacao.instalar",
-            "sistema.notificacoes", "sistema.sobrepor", "ajuste.flutuante", "ajuste.flutuanteItem", "ajuste.flutuanteTamanho", "ajuste.flutuanteTestar", "ajuste.continuarMapa", "ajuste.abrirSozinho", "ajuste.carroFixo",
+            "sistema.notificacoes", "sistema.sobrepor", "ajuste.flutuante", "ajuste.flutuanteItem", "ajuste.flutuanteTamanho", "ajuste.flutuanteTestar", "ajuste.continuarMapa", "ajuste.abrirSozinho", "ajuste.carroFixo", "ajuste.leitor",
         )
         private const val VALIDADE_MS = 20_000L
         /** Fila de comandos (instante, JSON) esperando o próximo envio do celular. */

@@ -380,6 +380,7 @@ object PainelLink {
         val s = ui.sample
         return JSONObject().apply {
             put("ok", ui.conn.state == ConnState.CONNECTED)
+            put("conexao", ui.conn.message)
             put("instancia", Store(app).instanceId)
             // Quem está conectado: o painel mostra "Adilson conectado ao Peugeot 2008 · celular".
             put("usuario", try { Conta.nome() ?: "" } catch (_: Exception) { "" })
@@ -679,6 +680,8 @@ object PainelLink {
                 val resposta = JSONObject(txt)
                 // O multimídia diz qual é o carro dele (escolha fixa): o celular adota e aprende o chassi e o adaptador.
                 resposta.optString("carro", "").takeIf { it.isNotBlank() }?.let { id -> main.post { MonitorEngine.get(app).carFromPainel(id) } }
+                // O multimídia lê o adaptador (Ajustes do painel > Quem lê o adaptador): este celular solta o adaptador.
+                if (resposta.optString("leitor") == "multimidia") main.post { MonitorEngine.get(app).painelReads() }
                 val arr = resposta.optJSONArray("comandos")
                 if (arr != null) {
                     for (i in 0 until arr.length()) {
@@ -899,6 +902,9 @@ object PainelLink {
             am.dispatchMediaKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_UP, code))
         } catch (_: Exception) { }
     }
+
+    /** Botão do painel executado no próprio multimídia, quando é ele que lê o carro (sem celular no meio). */
+    fun executarComando(app: Application, cmd: JSONObject) = execute(app, cmd)
 
     private fun execute(app: Application, cmd: JSONObject) {
         if (executarMidia(app, cmd.optString("acao"), cmd.optString("texto"))) return

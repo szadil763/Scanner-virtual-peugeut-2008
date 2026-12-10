@@ -476,6 +476,12 @@
     <div class="aviso">"(mapa do celular)" é o Android Auto do multimídia: o mapa é o Google Maps ou o Waze do celular, com o GPS e a internet dele. Ligue o celular no Android Auto antes. O destino digitado aqui é mandado ao celular; se ele não abrir a rota, fale o destino no próprio Android Auto.</div>
     <div class="lbl">App de música</div>
     <div class="linha" id="aj-musicas"></div>
+    <div class="lbl">Quem lê o adaptador do carro</div>
+    <div class="linha">
+      <button class="opc" id="aj-leitor-celular" onclick="cmdAjuste('ajuste.leitor', { valor: 'celular' })">O celular</button>
+      <button class="opc" id="aj-leitor-multimidia" onclick="cmdAjuste('ajuste.leitor', { valor: 'multimidia' })">Este multimídia</button>
+    </div>
+    <div class="aviso">"Este multimídia": o multimídia conecta no adaptador (OBDBLE) e mostra os números sem precisar do celular nem do Wi-Fi. O celular vê que o multimídia está lendo e solta o adaptador. Os abastecimentos e o trajeto passam a ficar neste multimídia; com internet, "Sincronizar este carro" junta com o celular.</div>
     <div class="lbl">Ao ligar o carro</div>
     <button class="opc" id="aj-cont" onclick="ajusteContinuar()">Continuar a rádio ou a música</button>
     <button class="opc" id="aj-contmapa" onclick="ajusteContinuarMapa()">Voltar ao mapa onde estava</button>
@@ -1308,6 +1314,8 @@
     var contMapa = el('aj-contmapa');
     contMapa.textContent = 'Voltar ao mapa onde estava: ' + (a.continuarMapa ? 'ligado' : 'desligado');
     contMapa.className = 'opc' + (a.continuarMapa ? ' sel' : '');
+    el('aj-leitor-celular').className = 'opc' + (a.leitor !== 'multimidia' ? ' sel' : '');
+    el('aj-leitor-multimidia').className = 'opc' + (a.leitor === 'multimidia' ? ' sel' : '');
     var abrir = el('aj-abrir');
     abrir.textContent = 'Abrir o Monitor sozinho ao ligar o carro: ' + (a.abrirSozinho ? 'ligado' : 'desligado');
     abrir.className = 'opc' + (a.abrirSozinho ? ' sel' : '');
@@ -2003,17 +2011,21 @@
         if (postoLocalAtual) paintPosto(postoLocalAtual);
         if (s.dados && s.idadeMs >= 0 && s.idadeMs < 4000) {
           if (s.dados.ok === false) {
-            st.textContent = (quem(s.dados) || 'Celular') + ': sem conexão com o carro. Confira o adaptador na tomada, a ignição e o Bluetooth do celular.';
+            st.textContent = s.leitor === 'multimidia'
+              ? 'Multimídia: ' + (s.dados.conexao || 'sem conexão com o carro') + ' (confira o adaptador na tomada e a ignição).'
+              : (quem(s.dados) || 'Celular') + ': sem conexão com o carro. Confira o adaptador na tomada, a ignição e o Bluetooth do celular.';
             st.className = '';
           } else {
-            st.textContent = '● ' + quem(s.dados) + (carroDe(s.dados) ? ' conectado ao ' + carroDe(s.dados) : ' conectado') +
+            st.textContent = '● ' + (s.leitor === 'multimidia' ? 'Este multimídia' : quem(s.dados)) + (carroDe(s.dados) ? ' conectado ao ' + carroDe(s.dados) : ' conectado') +
               (s.dados.carroAviso ? '  ⚠ confira se o carro está certo (Ajustes > Carro, no celular)' : '') +
               (s.outraFonte ? '  ⚠ outro Monitor também manda dados (ignorado): ' + s.outraFonte : '');
             st.className = 'on';
           }
           paint(s.dados);
         } else {
-          st.textContent = 'Sem dados do celular. Confira: hotspot ligado, multimídia conectado nele e o app Monitor aberto no celular.';
+          st.textContent = s.leitor === 'multimidia'
+            ? 'Este multimídia está ligando a leitura do adaptador...'
+            : 'Sem dados do celular. Confira: hotspot ligado, multimídia conectado nele e o app Monitor aberto no celular.';
           st.className = '';
           // Sem dados não dá para saber a velocidade: depois de 15 s sem movimento visto, libera (não fica travado para sempre).
           if (!parado && Date.now() - ultimoMovimentoMs > 15000) { parado = true; refreshParado(); }
