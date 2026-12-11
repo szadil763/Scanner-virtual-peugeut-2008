@@ -366,7 +366,8 @@ class BluetoothObdSource(
         }
         return fail(
             "Adaptador não encontrado. Ligue a ignição. Se o Monitor estiver aberto em outro aparelho (celular), " +
-                "feche lá: o adaptador aceita uma conexão por vez. Tentando de novo...",
+                "feche lá: o adaptador aceita uma conexão por vez (com o celular ligado no OBDII, o OBDBLE some). " +
+                "Se ninguém estiver conectado, tire o adaptador da tomada OBD por 10 segundos. Tentando de novo...",
         )
     }
 

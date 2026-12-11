@@ -155,6 +155,15 @@ class Store(context: Context) {
     fun recebeuDoCelular(parte: String): Boolean = app.getBoolean("doCelular_${parte}_$carKey", false)
     fun marcarDoCelular(parte: String) { app.edit().putBoolean("doCelular_${parte}_$carKey", true).apply() }
 
+    /**
+     * Celular: o multimídia deste carro avisou que é ele quem lê o adaptador. Fica guardado: ao ligar o carro, o celular
+     * espera o painel antes de conectar (o adaptador aceita uma ligação por vez; se o celular pega o OBDII primeiro,
+     * o OBDBLE some e o multimídia não acha o adaptador).
+     */
+    var multimidiaLe: Boolean
+        get() = app.getBoolean("multimidiaLe_$carKey", false)
+        set(v) { app.edit().putBoolean("multimidiaLe_$carKey", v).apply() }
+
     /** O carro já tem dados neste aparelho? (senão, pode trazer da nuvem sem perder nada) */
     fun carroTemDados(): Boolean = p.contains("odometerKm") || p.contains("trip") || p.contains("refuels")
 

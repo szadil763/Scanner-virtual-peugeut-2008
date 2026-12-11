@@ -2012,7 +2012,9 @@
         if (s.dados && s.idadeMs >= 0 && s.idadeMs < 4000) {
           if (s.dados.ok === false) {
             st.textContent = s.leitor === 'multimidia'
-              ? 'Multimídia: ' + (s.dados.conexao || 'sem conexão com o carro') + ' (confira o adaptador na tomada e a ignição).'
+              ? (s.celularNoAdaptador
+                  ? '⚠ O celular está conectado no adaptador (pelo OBDII) e o multimídia não consegue: atualize o Monitor do celular ou feche-o. O celular solta em instantes.'
+                  : 'Multimídia: ' + (s.dados.conexao || 'sem conexão com o carro') + ' (confira o adaptador na tomada e a ignição).')
               : (quem(s.dados) || 'Celular') + ': sem conexão com o carro. Confira o adaptador na tomada, a ignição e o Bluetooth do celular.';
             st.className = '';
           } else {

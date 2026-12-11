@@ -53,6 +53,8 @@ class PainelServerActivity : Activity() {
     @Volatile private var running = false
     @Volatile private var latestJson: String? = null
     @Volatile private var latestAtMs = 0L
+    /** Última vez que o celular disse estar conectado no adaptador com este multimídia lendo (conflito). */
+    @Volatile private var celularNoAdaptadorMs = 0L
     @Volatile private var capa: ByteArray? = null
     /** Posto achado pelo GPS deste multimídia (tem prioridade sobre o do celular). */
     @Volatile private var postoLocal: JSONObject? = null
@@ -307,6 +309,9 @@ class PainelServerActivity : Activity() {
                             return
                         }
                         if (leituraLocal()) {
+                            // Celular ainda conectado no adaptador (versão antiga ou pegou antes de achar o painel): o
+                            // OBDBLE some enquanto ele segura o OBDII. O painel avisa; a resposta abaixo pede para soltar.
+                            try { if (JSONObject(String(body, Charsets.UTF_8)).optBoolean("ok", false)) celularNoAdaptadorMs = System.currentTimeMillis() } catch (_: Exception) { }
                             // Quem lê é este multimídia: o celular recebe o aviso e solta o adaptador.
                             val st = Store(application)
                             // Carimbos dos dados daqui: o celular compara e manda o que falta (ou busca o que mudou aqui).
@@ -390,7 +395,7 @@ class PainelServerActivity : Activity() {
                     }
                     method == "GET" && path == "/estado" -> {
                         val age = if (latestAtMs == 0L) -1 else System.currentTimeMillis() - latestAtMs
-                        val json = "{\"idadeMs\":$age,\"dados\":${latestJson ?: "null"},\"vozMultimidia\":${JSONObject.quote(ttsStatus)},\"postoLocal\":${postoLocal?.toString() ?: "null"},\"leitor\":\"${if (leituraLocal()) "multimidia" else "celular"}\",\"carroFixo\":${JSONObject.quote(Store(application).fixedCarId ?: "")},\"outraFonte\":${JSONObject.quote(outraFonte?.takeIf { System.currentTimeMillis() - outraFonteMs < 15_000L } ?: "")},\"carrosLista\":${carrosLista()}}"
+                        val json = "{\"idadeMs\":$age,\"dados\":${latestJson ?: "null"},\"vozMultimidia\":${JSONObject.quote(ttsStatus)},\"postoLocal\":${postoLocal?.toString() ?: "null"},\"leitor\":\"${if (leituraLocal()) "multimidia" else "celular"}\",\"celularNoAdaptador\":${System.currentTimeMillis() - celularNoAdaptadorMs < 15_000L},\"carroFixo\":${JSONObject.quote(Store(application).fixedCarId ?: "")},\"outraFonte\":${JSONObject.quote(outraFonte?.takeIf { System.currentTimeMillis() - outraFonteMs < 15_000L } ?: "")},\"carrosLista\":${carrosLista()}}"
                         send(out, 200, "application/json; charset=utf-8", json.toByteArray(Charsets.UTF_8))
                     }
                     method == "GET" && path == "/midia" ->

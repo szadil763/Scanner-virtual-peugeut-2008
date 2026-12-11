@@ -684,6 +684,8 @@ object PainelLink {
                 if (resposta.optString("leitor") == "multimidia") {
                     main.post { MonitorEngine.get(app).painelReads() }
                     try { sincronizarComPainel(app, target, resposta) } catch (_: Exception) { }
+                } else if (Store(app).multimidiaLe) {
+                    main.post { MonitorEngine.get(app).painelSaysPhone() }
                 }
                 val arr = resposta.optJSONArray("comandos")
                 if (arr != null) {

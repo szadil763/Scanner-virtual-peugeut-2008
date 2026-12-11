@@ -239,6 +239,8 @@ class MonitorEngine private constructor(private val app: Application) {
     private val alertSpoken = mutableMapOf<String, Long>()
     /** Última vez que o painel do multimídia disse "eu leio o adaptador" (só no celular). */
     @Volatile private var painelReaderAtMs = 0L
+    /** Celular: desde quando espera o painel dizer quem lê (o multimídia já disse antes que é ele). 0 = não espera. */
+    @Volatile private var esperaPainelDesdeMs = 0L
 
     private val _ui = MutableStateFlow(snapshot())
     val ui: StateFlow<UiState> = _ui.asStateFlow()
@@ -256,12 +258,14 @@ class MonitorEngine private constructor(private val app: Application) {
         scope.launch {
             while (isActive) {
                 delay(10_000L)
-                if (br.com.monitor2008.data.Features.mediaControl || store.useSimulated || painelReaderAtMs == 0L) continue
+                if (br.com.monitor2008.data.Features.mediaControl || store.useSimulated) continue
+                if (painelReaderAtMs == 0L && esperaPainelDesdeMs == 0L) continue
                 if (multimidiaLendo()) {
                     PainelLink.maybeSend(app, store.painelAddress, _ui.value)
                 } else {
+                    // O painel não respondeu (multimídia desligado, fora da rede) ou parou de dizer que lê: o celular lê.
                     painelReaderAtMs = 0L
-                    if (conn.message == MULTIMIDIA_LE) start()
+                    if (conn.message == MULTIMIDIA_LE || conn.message == ESPERANDO_PAINEL) start()
                 }
             }
         }
@@ -304,7 +308,21 @@ class MonitorEngine private constructor(private val app: Application) {
         start()
     }
 
-    private fun multimidiaLendo() = painelReaderAtMs > 0 && System.currentTimeMillis() - painelReaderAtMs < PAINEL_READER_MS
+    private fun multimidiaLendo(): Boolean {
+        val agora = System.currentTimeMillis()
+        if (painelReaderAtMs > 0 && agora - painelReaderAtMs < PAINEL_READER_MS) return true
+        return store.multimidiaLe && esperaPainelDesdeMs > 0 && agora - esperaPainelDesdeMs < ESPERA_PAINEL_MS
+    }
+
+    /** Celular: o painel respondeu que quem lê é o celular (ou é um painel antigo). Volta a ler na hora. */
+    fun painelSaysPhone() {
+        if (br.com.monitor2008.data.Features.mediaControl) return
+        val estavaEsperando = store.multimidiaLe || painelReaderAtMs > 0
+        store.multimidiaLe = false
+        painelReaderAtMs = 0L
+        esperaPainelDesdeMs = 0L
+        if (estavaEsperando && source == null && (conn.message == MULTIMIDIA_LE || conn.message == ESPERANDO_PAINEL)) start()
+    }
 
     /**
      * Celular: o painel respondeu que o multimídia lê o adaptador. Solta o adaptador (ele aceita uma conexão por vez)
@@ -313,7 +331,9 @@ class MonitorEngine private constructor(private val app: Application) {
     fun painelReads() {
         if (br.com.monitor2008.data.Features.mediaControl) return
         painelReaderAtMs = System.currentTimeMillis()
+        store.multimidiaLe = true
         if (source != null) start()
+        else if (conn.message == ESPERANDO_PAINEL) { conn = ConnectionInfo(ConnState.IDLE, MULTIMIDIA_LE); publish() }
     }
 
     /** (Re)inicia a leitura com a fonte escolhida nos Ajustes. */
@@ -325,9 +345,14 @@ class MonitorEngine private constructor(private val app: Application) {
         lastSample = null; lastKmPerL = null; lastLph = null; lastMethod = null; dtcs = null; pendingDtcs = null
 
         // Celular: o multimídia do carro está lendo o adaptador (escolha no painel). Não disputa a conexão com ele.
+        // Na abertura, se o multimídia já disse antes que é ele quem lê, espera o painel até 90 s antes de pegar o adaptador.
+        if (!br.com.monitor2008.data.Features.mediaControl && store.multimidiaLe && painelReaderAtMs == 0L && esperaPainelDesdeMs == 0L) {
+            esperaPainelDesdeMs = System.currentTimeMillis()
+        }
         if (!br.com.monitor2008.data.Features.mediaControl && !store.useSimulated && multimidiaLendo()) {
             source = null
-            conn = ConnectionInfo(ConnState.IDLE, MULTIMIDIA_LE)
+            val confirmado = painelReaderAtMs > 0 && System.currentTimeMillis() - painelReaderAtMs < PAINEL_READER_MS
+            conn = ConnectionInfo(ConnState.IDLE, if (confirmado) MULTIMIDIA_LE else ESPERANDO_PAINEL)
             publish()
             return
         }
@@ -1164,6 +1189,10 @@ class MonitorEngine private constructor(private val app: Application) {
         private const val PAINEL_KEEP_MS = 10 * 60_000L
         /** O celular volta a ler o adaptador se o multimídia ficar esse tempo sem dizer que está lendo. */
         private const val PAINEL_READER_MS = 2 * 60_000L
+        /** Quanto o celular espera o painel ao abrir, quando o multimídia já disse antes que é ele quem lê. */
+        private const val ESPERA_PAINEL_MS = 90_000L
+        const val ESPERANDO_PAINEL = "Esperando o painel do multimídia (é ele que lê o adaptador neste carro). " +
+            "Se o painel não responder em 90 segundos, o celular lê."
         const val MULTIMIDIA_LE = "O multimídia do carro está lendo o adaptador: os números aparecem na tela do carro. " +
             "Para o celular voltar a ler, no painel do multimídia: Ajustes > Quem lê o adaptador > O celular."
         /** Tempo depois de conectar (ou trocar de carro) antes de conferir o contador de km da central. */
